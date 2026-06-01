@@ -1,0 +1,61 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+Code/.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+Code/.venv/
+
+# Frontend
+Code/frontend/node_modules/
+Code/frontend/.next/
+Code/frontend/out/
+Code/frontend/.env*.local
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Local data and papers
+Data/
+Dataset/
+dataset/
+datasets/
+2023.findings-eacl.3.dataset/
+*.zip
+*.pdf
+
+# Runtime/generated artifacts
+Code/artifacts/annotations/*
+!Code/artifacts/annotations/.gitkeep
+Code/artifacts/uploads/*
+!Code/artifacts/uploads/.gitkeep
+Code/artifacts/crops/*
+!Code/artifacts/crops/.gitkeep
+Code/artifacts/index/*
+!Code/artifacts/index/.gitkeep
+Code/artifacts/archive_yolo/
+
+# Keep only the deployable fine-tuned detector checkpoint.
+Code/artifacts/yolo_runs/*
+!Code/artifacts/yolo_runs/vietnam_vehicle_detector2/
+Code/artifacts/yolo_runs/vietnam_vehicle_detector2/*
+!Code/artifacts/yolo_runs/vietnam_vehicle_detector2/weights/
+Code/artifacts/yolo_runs/vietnam_vehicle_detector2/weights/*
+!Code/artifacts/yolo_runs/vietnam_vehicle_detector2/weights/best.pt
+
+# Local base checkpoint caches; the app uses the tracked fine-tuned best.pt.
+Code/yolo*.pt
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
