@@ -38,9 +38,6 @@ Code/
     index/          ket qua JSON/index tam thoi, chi track .gitkeep
 ```
 
-Nhung thu muc du lieu lon nhu `Data/`, `Dataset/`, `node_modules/`, cache Python,
-anh annotate, upload video va artifacts train phu da duoc dua vao `.gitignore`.
-
 ## Model duoc dung
 
 Backend mac dinh dung:
