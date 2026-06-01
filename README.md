@@ -194,25 +194,6 @@ cd Code
 pytest
 ```
 
-## Chuan bi Git
-
-Repo da duoc cau hinh de upload:
-
-- `.gitignore` bo qua dataset, cache, dependency, upload/annotation/index sinh
-  ra luc chay va cac checkpoint khong phai model chinh.
-- `.gitkeep` giu lai cac thu muc artifacts can ton tai sau khi clone.
-- `.git` duoc tao bang `git init`.
-- Model chinh duoc phep track:
-  `Code/artifacts/yolo_runs/vietnam_vehicle_detector2/weights/best.pt`.
-
-Lenh goi y truoc khi commit:
-
-```bash
-git status --ignored
-git add .
-git commit -m "Prepare video retrieval project for Git upload"
-```
-
 ## Tai lieu tham khao
 
 - HNSW Python binding: https://github.com/nmslib/hnswlib
