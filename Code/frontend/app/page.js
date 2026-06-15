@@ -192,7 +192,11 @@ export default function Home() {
         throw new Error(payload?.detail || `Retrieval failed (${response.status})`);
       }
       setData(payload);
-      setBackendStatus(`${payload.results.length} results for "${query}"`);
+      const searchText =
+        payload.query_language === "vi" && payload.search_query
+          ? `${query} -> ${payload.search_query}`
+          : query;
+      setBackendStatus(`${payload.results.length} results for "${searchText}"`);
     } catch (error) {
       setBackendStatus(error instanceof Error ? error.message : "Retrieval failed");
     } finally {
@@ -221,10 +225,17 @@ export default function Home() {
             <input
               name="query"
               type="search"
-              placeholder="Example: motorbike, person with red shirt, white car"
+              placeholder="Example: motorbike, white car, bus at night"
               autoComplete="off"
               required
             />
+          </label>
+          <label className="field language-field">
+            <span>Language</span>
+            <select name="query_language" defaultValue="en">
+              <option value="en">English</option>
+              <option value="vi">Tieng Viet</option>
+            </select>
           </label>
           <label className="field small-field">
             <span>Top K</span>
@@ -239,7 +250,7 @@ export default function Home() {
             <input name="max_frames" type="number" min="1" max="300" defaultValue="30" />
           </label>
           <label className="field turbo-field">
-            <span>Vector compression</span>
+            <span>Embedding compression</span>
             <span className="form-toggle">
               <input name="turboquant" type="checkbox" value="true" />
               <span>TurboQuant V3 2-bit</span>
@@ -261,11 +272,15 @@ export default function Home() {
               boxes.
             </p>
             <p className="search-mode">
-              HNSW search
+              {data.search?.engine === "hnswlib" ? "HNSW" : "Exact"} embedding search
               {data.search?.turboquant?.enabled
-                ? " with TurboQuant V3 2-bit Lloyd-Max compression."
-                : " with uncompressed embeddings."}
+                ? " · TurboQuant V3 2-bit Lloyd-Max compression"
+                : ""}
+              {data.search?.reranker?.enabled ? " · exact full-precision rerank" : ""}.
             </p>
+            {data.query_language === "vi" && data.search_query && (
+              <p className="translated-query">Translated query: {data.search_query}</p>
+            )}
           </div>
         </section>
       )}

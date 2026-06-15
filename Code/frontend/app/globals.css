@@ -68,7 +68,7 @@ p {
 
 .retrieve-form {
   display: grid;
-  grid-template-columns: minmax(180px, 1fr) minmax(210px, 1.25fr) 78px 104px 94px minmax(166px, 0.9fr) 100px;
+  grid-template-columns: minmax(170px, 1fr) minmax(210px, 1.25fr) 112px 78px 104px 94px minmax(166px, 0.9fr) 100px;
   gap: 12px;
   align-items: end;
 }
@@ -85,16 +85,20 @@ p {
 }
 
 input,
+select,
 button {
   min-height: 42px;
   border-radius: 6px;
   font-size: 14px;
 }
 
-input {
+input,
+select {
   width: 100%;
   border: 1px solid #cbd5df;
   padding: 0 11px;
+  background: #ffffff;
+  color: #1b2430;
 }
 
 input[type="file"] {
@@ -157,6 +161,12 @@ video {
   color: #176b5d;
   font-size: 13px;
   font-weight: 650;
+}
+
+.translated-query {
+  margin-top: 6px;
+  color: #40505f;
+  font-size: 13px;
 }
 
 .moment-viewer {

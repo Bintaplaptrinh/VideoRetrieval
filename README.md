@@ -11,10 +11,11 @@ pretrain/train lai model de chay demo truy hoi.
 ## Pipeline
 
 ```text
-input video
+input video + query tieng Anh hoac tieng Viet
   -> sample frame theo khoang thoi gian
   -> YOLO detector phat hien object giao thong
   -> crop tung object
+  -> neu query la tieng Viet: vinai/vinai-translate-vi2en-v2 dich sang tieng Anh
   -> google/tipsv2-b14 tao embedding anh va text
   -> HNSW approximate nearest-neighbor search
      -> tuy chon TurboQuant V3 2-bit de nen embedding truoc khi search
@@ -135,6 +136,17 @@ Revision dang pin trong code:
 Neu can Hugging Face token, dat `HF_TOKEN` trong environment, khong ghi token
 vao source.
 
+Query tieng Viet duoc dich sang tieng Anh bang:
+
+```text
+vinai/vinai-translate-vi2en-v2
+```
+
+Query tieng Anh di thang vao text embedder. Query tieng Viet duoc dich truoc
+bang model seq2seq goc, khong dung TurboQuant cho buoc dich. Sau do phan
+embedding/search van dung cung duong HNSW va tuy chon TurboQuant nhu query
+tieng Anh.
+
 ## Cai dat frontend
 
 ```bash
@@ -173,6 +185,7 @@ Next.js proxy `/api` va `/media` sang FastAPI mac dinh tai
 ```bash
 cd Code
 python system_process/build_index.py --video path\to\video.mp4 --query "motorbike" --top-k 10
+python system_process/build_index.py --video path\to\video.mp4 --query "xe may mau trang" --query-language vi --top-k 10
 ```
 
 Bat nen TurboQuant:

@@ -7,9 +7,17 @@ import cv2
 import numpy as np
 import torch
 from PIL import Image
-from transformers import AutoModel, AutoProcessor
+from transformers import AutoModel, AutoModelForSeq2SeqLM, AutoProcessor, AutoTokenizer
 
-from config import CAPTION_MODEL, CAPTION_MODEL_REVISION, VEHICLE_CLASS_NAMES
+from config import (
+    EMBED_IMAGE_MEAN,
+    EMBED_IMAGE_SIZE,
+    EMBED_IMAGE_STD,
+    EMBEDDING_MODEL,
+    EMBEDDING_MODEL_REVISION,
+    VEHICLE_CLASS_NAMES,
+    VI_TO_EN_TRANSLATION_MODEL,
+)
 
 
 @dataclass
@@ -66,20 +74,28 @@ class YoloVehicleDetector:
         return detections
 
 
-class CaptionEmbedder:
+class EmbeddingEncoder:
+    """Dual image/text embedding encoder.
+
+    The pipeline is embedding-only: images (object crops) and the text query are
+    mapped into a shared space and compared by cosine similarity. No captioning
+    is performed -- it is easier and more robust for the machine to reason purely
+    in embedding space.
+    """
+
     def __init__(
         self,
-        model_name: str = CAPTION_MODEL,
+        model_name: str = EMBEDDING_MODEL,
         device: str | None = None,
         trust_remote_code: bool | None = None,
     ) -> None:
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         if trust_remote_code is None:
-            trust_remote_code = model_name == CAPTION_MODEL
+            trust_remote_code = model_name == EMBEDDING_MODEL
 
         pretrained_kwargs = {"trust_remote_code": trust_remote_code}
-        if model_name == CAPTION_MODEL:
-            pretrained_kwargs["revision"] = CAPTION_MODEL_REVISION
+        if model_name == EMBEDDING_MODEL:
+            pretrained_kwargs["revision"] = EMBEDDING_MODEL_REVISION
         self.model = AutoModel.from_pretrained(model_name, **pretrained_kwargs).to(self.device)
         self.model.eval()
         self.uses_tips_api = hasattr(self.model, "encode_image") and hasattr(self.model, "encode_text")
@@ -88,24 +104,12 @@ class CaptionEmbedder:
             if self.uses_tips_api
             else AutoProcessor.from_pretrained(model_name, **pretrained_kwargs)
         )
+        self._image_mean = np.asarray(EMBED_IMAGE_MEAN, dtype=np.float32)
+        self._image_std = np.asarray(EMBED_IMAGE_STD, dtype=np.float32)
 
     def _to_pil(self, bgr_image: np.ndarray) -> Image.Image:
         rgb = cv2.cvtColor(bgr_image, cv2.COLOR_BGR2RGB)
         return Image.fromarray(rgb)
-
-    @torch.inference_mode()
-    def caption_image(self, bgr_image: np.ndarray) -> str:
-        if self.processor is None or not hasattr(self.model, "generate"):
-            return ""
-
-        image = self._to_pil(bgr_image)
-        try:
-            inputs = self.processor(images=image, return_tensors="pt").to(self.device)
-            generated = self.model.generate(**inputs, max_new_tokens=32)
-            text = self.processor.batch_decode(generated, skip_special_tokens=True)[0]
-            return text.strip() or "vehicle"
-        except Exception:
-            return "vehicle in traffic"
 
     @torch.inference_mode()
     def encode_text(self, text: str) -> np.ndarray:
@@ -126,10 +130,16 @@ class CaptionEmbedder:
     def encode_image(self, bgr_image: np.ndarray) -> np.ndarray:
         image = self._to_pil(bgr_image)
         if self.uses_tips_api:
-            resized = image.resize((448, 448), Image.Resampling.BILINEAR)
+            resized = image.resize(
+                (EMBED_IMAGE_SIZE, EMBED_IMAGE_SIZE), Image.Resampling.BICUBIC
+            )
             pixels = np.asarray(resized, dtype=np.float32) / 255.0
+            pixels = (pixels - self._image_mean) / self._image_std
             pixel_values = (
-                torch.from_numpy(pixels).permute(2, 0, 1).unsqueeze(0).to(self.device)
+                torch.from_numpy(pixels.astype(np.float32))
+                .permute(2, 0, 1)
+                .unsqueeze(0)
+                .to(self.device)
             )
             vector = self.model.encode_image(pixel_values).cls_token[:, 0, :]
         else:
@@ -145,3 +155,50 @@ class CaptionEmbedder:
         if norm == 0:
             return vector.astype("float32")
         return (vector / norm).astype("float32")
+
+
+# Backwards-compatible alias: the encoder used to be named CaptionEmbedder.
+CaptionEmbedder = EmbeddingEncoder
+
+
+class VietnameseToEnglishTranslator:
+    def __init__(
+        self,
+        model_name: str = VI_TO_EN_TRANSLATION_MODEL,
+        device: str | None = None,
+        max_input_tokens: int = 512,
+        max_new_tokens: int = 32,
+    ) -> None:
+        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        self.max_input_tokens = max_input_tokens
+        self.max_new_tokens = max_new_tokens
+        self.tokenizer = AutoTokenizer.from_pretrained(model_name, src_lang="vi_VN")
+        self.model = AutoModelForSeq2SeqLM.from_pretrained(model_name).to(self.device)
+        self.model.eval()
+        self.decoder_start_token_id = self.tokenizer.lang_code_to_id["en_XX"]
+
+    @torch.inference_mode()
+    def translate(self, text: str) -> str:
+        source = text.strip()
+        if not source:
+            return ""
+
+        inputs = self.tokenizer(
+            [source],
+            return_tensors="pt",
+            padding=True,
+            truncation=True,
+            max_length=self.max_input_tokens,
+        ).to(self.device)
+        max_length = min(self.max_input_tokens, int(inputs["input_ids"].shape[1]) + self.max_new_tokens)
+        generated = self.model.generate(
+            **inputs,
+            decoder_start_token_id=self.decoder_start_token_id,
+            max_length=max_length,
+            num_beams=5,
+            early_stopping=True,
+            no_repeat_ngram_size=2,
+            repetition_penalty=1.2,
+        )
+        translated = self.tokenizer.batch_decode(generated, skip_special_tokens=True)[0].strip()
+        return translated or source

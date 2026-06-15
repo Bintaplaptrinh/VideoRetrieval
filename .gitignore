@@ -32,6 +32,7 @@ datasets/
 *.pdf
 
 # Runtime/generated artifacts
+Code/artifacts/*.log
 Code/artifacts/annotations/*
 !Code/artifacts/annotations/.gitkeep
 Code/artifacts/uploads/*

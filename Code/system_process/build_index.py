@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 from pathlib import Path
 
@@ -9,7 +10,7 @@ import cv2
 import numpy as np
 
 from config import DEFAULT_ANNOTATION_DIR, DEFAULT_CLIPS_DIR, DEFAULT_INDEX_DIR, DEFAULT_YOLO_WEIGHTS
-from models import CaptionEmbedder, Detection, YoloVehicleDetector
+from models import Detection, EmbeddingEncoder, VietnameseToEnglishTranslator, YoloVehicleDetector
 from vector_search import HnswMomentSearch, HnswSettings
 
 
@@ -25,6 +26,12 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--video", type=Path, help="Single uploaded/local video to search.")
     parser.add_argument("--query", default="vehicle", help="Text prompt to retrieve.")
+    parser.add_argument(
+        "--query-language",
+        choices=("en", "vi"),
+        default="en",
+        help="Language of the query. Vietnamese queries are translated to English before search.",
+    )
     parser.add_argument("--out", type=Path, default=DEFAULT_INDEX_DIR / "last_upload_results.json")
     parser.add_argument("--annotation-dir", type=Path, default=DEFAULT_ANNOTATION_DIR)
     parser.add_argument("--yolo-weights", type=Path, default=DEFAULT_YOLO_WEIGHTS)
@@ -35,7 +42,7 @@ def parse_args() -> argparse.Namespace:
         "--turboquant",
         action=argparse.BooleanOptionalAction,
         default=False,
-        help="Enable TurboQuant V3 2-bit Lloyd-Max compression before HNSW search.",
+        help="Enable TurboQuant V3 2-bit Lloyd-Max compression as the search first stage.",
     )
     parser.add_argument("--conf", type=float, default=0.25)
     parser.add_argument("--device", default=None)
@@ -60,24 +67,41 @@ def parse_datetime(path: Path) -> str:
 
 
 def sample_frames(video_path: Path, sample_step: float, max_frames: int):
+    """Uniformly sample up to ``max_frames`` frames across the whole video.
+
+    Reading is sequential (``grab``/``retrieve``), which is reliable across
+    codecs -- unlike per-frame ``CAP_PROP_POS_FRAMES`` seeking. When the clip is
+    longer than ``max_frames * sample_step`` allows, the stride is widened so the
+    samples still span the entire duration instead of only the opening seconds.
+    """
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         raise ValueError(f"Cannot open video: {video_path}")
 
-    fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    if not fps or fps <= 0:
+        fps = 25.0
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-    step = max(1, int(fps * sample_step))
-    frame_indexes = list(range(0, total, step))[:max_frames] if total else list(range(max_frames))
+    base_step = max(1, int(round(fps * sample_step)))
+    stride = max(base_step, math.ceil(total / max_frames)) if total > 0 else base_step
 
-    for frame_index in frame_indexes:
-        cap.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
-        ok, frame = cap.read()
-        if ok:
-            yield frame_index / fps, frame
-    cap.release()
+    emitted = 0
+    index = 0
+    try:
+        while emitted < max_frames:
+            if not cap.grab():
+                break
+            if index % stride == 0:
+                ok, frame = cap.retrieve()
+                if ok:
+                    yield index / fps, frame
+                    emitted += 1
+            index += 1
+    finally:
+        cap.release()
 
 
-def draw_annotation(frame, detection: Detection, caption: str):
+def draw_annotation(frame, detection: Detection, subtitle: str = ""):
     annotated = frame.copy()
     x1, y1, x2, y2 = detection.xyxy
     label = f"{detection.class_name} {detection.confidence:.2f}"
@@ -93,10 +117,10 @@ def draw_annotation(frame, detection: Detection, caption: str):
         2,
         cv2.LINE_AA,
     )
-    if caption:
+    if subtitle:
         cv2.putText(
             annotated,
-            caption[:64],
+            subtitle[:64],
             (12, annotated.shape[0] - 16),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.58,
@@ -124,20 +148,51 @@ def detection_payload(detection: Detection, index: int) -> dict:
     }
 
 
+def normalize_query(
+    query: str,
+    query_language: str = "en",
+    translator: VietnameseToEnglishTranslator | None = None,
+) -> tuple[str, dict]:
+    language = query_language.lower().strip()
+    if language not in {"en", "vi"}:
+        raise ValueError("query_language must be either 'en' or 'vi'")
+
+    original = query.strip()
+    if language == "vi":
+        if translator is None:
+            raise ValueError("Vietnamese query retrieval requires a translator")
+        translated = translator.translate(original).strip()
+        search_query = translated or original
+    else:
+        translated = ""
+        search_query = original
+
+    return search_query, {
+        "language": language,
+        "original": original,
+        "translated": translated,
+        "search_text": search_query,
+    }
+
+
 def retrieve_video_moments(
     video_path: Path,
     query: str,
     detector: YoloVehicleDetector,
-    embedder: CaptionEmbedder,
+    embedder: EmbeddingEncoder,
+    translator: VietnameseToEnglishTranslator | None = None,
+    query_language: str = "en",
     annotation_dir: Path = DEFAULT_ANNOTATION_DIR,
     sample_step: float = 1.0,
     max_frames: int = 30,
     top_k: int = 10,
     use_turboquant: bool = False,
 ) -> dict:
+    search_query, query_metadata = normalize_query(query, query_language, translator)
     moments = []
     vectors = []
     analyzed_frames = []
+    pending = []  # (frame, detection) per moment, used to annotate only the top-k
     searcher = HnswMomentSearch(HnswSettings(use_turboquant=use_turboquant))
 
     for frame_second, frame in sample_frames(video_path, sample_step, max_frames):
@@ -150,22 +205,16 @@ def retrieve_video_moments(
                 continue
 
             detection_data = detection_payload(detection, det_index)
-            caption = embedder.caption_image(crop)
-            searchable_text = ". ".join(part for part in (detection.class_name, caption) if part)
-            annotated = draw_annotation(frame, detection, caption)
-            image_path = save_annotation(annotation_dir, video_path, frame_second, det_index, annotated)
-
             frame_detections.append(detection_data)
             vectors.append(embedder.encode_image(crop))
             moments.append(
                 {
                     "second": round(float(frame_second), 2),
                     **detection_data,
-                    "caption": caption,
-                    "image_path": image_path,
-                    "text": searchable_text,
+                    "text": detection.class_name,
                 }
             )
+            pending.append((frame, detection))
         if frame_detections:
             analyzed_frames.append(
                 {"second": round(float(frame_second), 2), "detections": frame_detections}
@@ -174,6 +223,9 @@ def retrieve_video_moments(
     if not moments:
         return {
             "query": query,
+            "query_language": query_metadata["language"],
+            "translated_query": query_metadata["translated"],
+            "search_query": query_metadata["search_text"],
             "video_path": str(video_path),
             "datetime": parse_datetime(video_path),
             "sample_step": sample_step,
@@ -183,18 +235,28 @@ def retrieve_video_moments(
             "results": [],
         }
 
-    query_vector = embedder.encode_text(query)
+    query_vector = embedder.encode_text(search_query)
     matrix = np.vstack(vectors).astype("float32")
     search_output = searcher.search(matrix, query_vector, top_k)
     results = []
     for rank, match in enumerate(search_output.matches, start=1):
         item = dict(moments[match.index])
+        # Annotate only the ranked results (not every detection) to avoid
+        # unbounded disk I/O in artifacts/annotations/.
+        frame, detection = pending[match.index]
+        annotated = draw_annotation(frame, detection, item["text"])
+        item["image_path"] = save_annotation(
+            annotation_dir, video_path, item["second"], item["detection_index"], annotated
+        )
         item["rank"] = rank
         item["score"] = round(float(match.score), 4)
         results.append(item)
 
     return {
         "query": query,
+        "query_language": query_metadata["language"],
+        "translated_query": query_metadata["translated"],
+        "search_query": query_metadata["search_text"],
         "video_path": str(video_path),
         "datetime": parse_datetime(video_path),
         "sample_step": sample_step,
@@ -215,12 +277,17 @@ def main() -> None:
         video_path = videos[0]
 
     detector = YoloVehicleDetector(str(args.yolo_weights), confidence=args.conf)
-    embedder = CaptionEmbedder(device=args.device)
+    embedder = EmbeddingEncoder(device=args.device)
+    translator = (
+        VietnameseToEnglishTranslator(device=args.device) if args.query_language == "vi" else None
+    )
     output = retrieve_video_moments(
         video_path=video_path,
         query=args.query,
         detector=detector,
         embedder=embedder,
+        translator=translator,
+        query_language=args.query_language,
         annotation_dir=args.annotation_dir,
         sample_step=args.sample_step,
         max_frames=args.max_frames,
